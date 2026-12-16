@@ -1,8 +1,15 @@
-- v1.1.7 [2026/2/27]
-  + 去掉所有日志输出。
+- v1.1.9 [2026/12/16]
+  + 适配戴森球计划 0.10.34.28529，修复因 `PowerGeneratorComponent.catalystIncPoint` 移除导致的火力发电厂、核聚变电站、人造恒星和射线接收器自动配送失效问题。
+  + 适配新版射线接收器催化剂接口（`SetNewCatalyst` / `catalystCount` / `catalystInc`），并加固燃料为空时 `SetNewFuel` 的调用逻辑。
+  + 修复清理战场分析基站功能中 `TrashSystem.enemyDropBans` 失效问题，改用 `TrashSystem.IsEnemyDropBanned`。
+  + 新增「制作和建筑时直接使用物流背包物品」功能开关（默认开启）：手动制作、建造、升级、铺设地基、蓝图粘贴以及机甲建筑无人机在普通背包物品不足时可直接使用物流背包内的物品。
+  + 为物流背包并发读写增加线程安全锁。
 
 <details>
   <summary>点击展开日志 | Click to view all </summary>
+
+- v1.1.7 [2026/2/27]
+  + 去掉所有日志输出。
 
 - v1.1.6 [2026/2/23]
   + 调整了部分日志输出等级，避免在某些情况下输出过多日志。

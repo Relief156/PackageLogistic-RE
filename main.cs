@@ -4,10 +4,9 @@ using HarmonyLib;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection.Emit;
 using System.Threading;
 using UnityEngine;
-
-#nullable enable
 
 namespace PackageLogistic
 {
@@ -16,55 +15,62 @@ namespace PackageLogistic
     {
         public const string GUID = "com.qlvlp.dsp.PackageLogistic";
         public const string NAME = "PackageLogistic";
-        public const string VERSION = "1.1.7";
+        public const string VERSION = "1.1.9";
 
-        private ConfigEntry<bool>? autoSpray;
-        private ConfigEntry<bool>? costProliferator;
-        private ConfigEntry<bool>? infVeins;
-        private ConfigEntry<bool>? infItems;
-        private ConfigEntry<bool>? infSand;
-        private ConfigEntry<bool>? infBuildings;
-        private ConfigEntry<bool>? useStorege;
-        private ConfigEntry<KeyboardShortcut>? hotKey;
-        private ConfigEntry<bool>? enableMod;
-        private ConfigEntry<bool>? autoReplenishPackage;
-        private ConfigEntry<bool>? autoReplenishTPPFuel;
+        internal static PackageLogistic Instance;
+        internal static readonly object deliveryLock = new object();
+        private Harmony harmony;
 
-        private HashSet<int>? battleBaseStorgeIDs;
+        private ConfigEntry<bool> autoSpray;
+        private ConfigEntry<bool> costProliferator;
+        private ConfigEntry<bool> infVeins;
+        private ConfigEntry<bool> infItems;
+        private ConfigEntry<bool> infSand;
+        private ConfigEntry<bool> infBuildings;
+        private ConfigEntry<bool> useStorege;
+        private ConfigEntry<KeyboardShortcut> hotKey;
+        internal ConfigEntry<bool> enableMod;
+        private ConfigEntry<bool> autoReplenishPackage;
+        private ConfigEntry<bool> autoReplenishTPPFuel;
+        internal ConfigEntry<bool> useDeliveryForCraftAndBuild;
 
-        private DeliveryPackage? deliveryPackage;
-        private Dictionary<int, int> deliveryPackageItems = []; //<itemId,deliveryPackage.grids Index>
-        private readonly List<(int, int)> proliferators = [];
-        private readonly Dictionary<int, int> incPool = new()
+        private HashSet<int> battleBaseStorgeIDs;
+
+        private DeliveryPackage deliveryPackage;
+        private Dictionary<int, int> deliveryPackageItems = new Dictionary<int, int>(); //<itemId,deliveryPackage.grids Index>
+        private readonly List<KeyValuePair<int, int>> proliferators = new List<KeyValuePair<int, int>>();
+        private readonly Dictionary<int, int> incPool = new Dictionary<int, int>()
         {
             {1141, 0 },
             {1142, 0 },
             {1143, 0 }
         };
 
-        private readonly Dictionary<string, bool> taskState = [];
+        private readonly Dictionary<string, bool> taskState = new Dictionary<string, bool>();
 
         private int stackSize = 0;
         private const float hydrogenThreshold = 0.6f;
 
         private bool showGUI = false;
-        private Rect windowRect = new(700, 250, 500, 400);
-        private readonly Texture2D windowTexture = new(10, 10);
+        private Rect windowRect = new Rect(700, 250, 500, 435);
+        private readonly Texture2D windowTexture = new Texture2D(10, 10);
         private int selectedPanel = 0;
 
-        private readonly Dictionary<int, string> fuelOptions = [];
-        private ConfigEntry<int>? fuelId;
+        private readonly Dictionary<int, string> fuelOptions = new Dictionary<int, string>();
+        private ConfigEntry<int> fuelId;
         private int selectedFuelIndex;
 
-        private ConfigEntry<bool>? infFleet;
-        private ConfigEntry<bool>? infAmmo;
-        readonly Dictionary<EAmmoType, List<int>> ammos = [];
+        private ConfigEntry<bool> infFleet;
+        private ConfigEntry<bool> infAmmo;
+        readonly Dictionary<EAmmoType, List<int>> ammos = new Dictionary<EAmmoType, List<int>>();
 
         void Start()
         {
+            Instance = this;
             hotKey = Config.Bind("窗口快捷键", "Key", new KeyboardShortcut(KeyCode.L, KeyCode.LeftControl));
             enableMod = Config.Bind<Boolean>("配置", "EnableMod", true, "启用MOD");
             autoReplenishPackage = Config.Bind<Boolean>("配置", "autoReplenishPackage", true, "自动补充背包中开启过滤的物品（鼠标中键点击格子即可开启过滤）");
+            useDeliveryForCraftAndBuild = Config.Bind<Boolean>("配置", "UseDeliveryForCraftAndBuild", true, "制作和建筑时可直接使用物流背包内的物品");
             autoSpray = Config.Bind<Boolean>("配置", "AutoSpray", true, "自动喷涂。自动对物流背包和星际运输站内的其它物品进行喷涂");
             costProliferator = Config.Bind<Boolean>("配置", "CostProliferator", true, "消耗增产剂。自动喷涂时消耗背包或星际物流站里的增产剂");
             infItems = Config.Bind<Boolean>("配置", "InfItems", false, "无限物品。物流背包和星际运输站内所有物品无限数量（无法获取成就）");
@@ -91,21 +97,29 @@ namespace PackageLogistic
             fuelOptions.Add(1030, "木材");
             fuelOptions.Add(1031, "植物燃料");
             selectedFuelIndex = fuelOptions.Keys.ToList().FindIndex(id => id == fuelId.Value);
+            if (selectedFuelIndex < 0)
+            {
+                selectedFuelIndex = 0;
+            }
 
-            proliferators.Add((1143, 4));  //增产剂MK.III
-            proliferators.Add((1142, 2));  //增产剂MK.II
-            proliferators.Add((1141, 1));  //增产剂MK.I
+            proliferators.Add(new KeyValuePair<int, int>(1143, 4));  //增产剂MK.III
+            proliferators.Add(new KeyValuePair<int, int>(1142, 2));  //增产剂MK.II
+            proliferators.Add(new KeyValuePair<int, int>(1141, 1));  //增产剂MK.I
 
             windowTexture.SetPixels(Enumerable.Repeat(new Color(0, 0, 0, 1), 100).ToArray());
             windowTexture.Apply();
 
             infAmmo = Config.Bind<Boolean>("配置", "InfAmmo", false, "无限弹药。物流背包和星际运输站内弹药无限数量");
             infFleet = Config.Bind<Boolean>("配置", "infFleet", false, "无限舰队。物流背包和星际运输站内无人机与战舰无限数量");
-            ammos.Add(EAmmoType.Bullet, [1603, 1602, 1601]);
-            ammos.Add(EAmmoType.Missile, [1611, 1610, 1609]);
-            ammos.Add(EAmmoType.Cannon, [1606, 1605, 1604]);
-            ammos.Add(EAmmoType.Plasma, [1608, 1607]);
-            ammos.Add(EAmmoType.EMCapsule, [1613, 1612]);
+            ammos.Add(EAmmoType.Bullet, new List<int> { 1603, 1602, 1601 });
+            ammos.Add(EAmmoType.Missile, new List<int> { 1611, 1610, 1609 });
+            ammos.Add(EAmmoType.Cannon, new List<int> { 1606, 1605, 1604 });
+            ammos.Add(EAmmoType.Plasma, new List<int> { 1608, 1607 });
+            ammos.Add(EAmmoType.EMCapsule, new List<int> { 1613, 1612 });
+
+            harmony = new Harmony(GUID);
+            harmony.PatchAll(typeof(DeliveryCraftBuildPatches));
+
             new Thread(() =>
             {
                 // Logger.LogInfo("PackageLogistic start!");
@@ -207,9 +221,17 @@ namespace PackageLogistic
             }).Start();
         }
 
+        void OnDestroy()
+        {
+            if (harmony != null)
+            {
+                harmony.UnpatchSelf();
+            }
+        }
+
         void Update()
         {
-            if (hotKey!.Value.IsDown())
+            if (hotKey.Value.IsDown())
             {
                 showGUI = !showGUI;
             }
@@ -227,7 +249,7 @@ namespace PackageLogistic
         //设置界面UI
         void WindowFunction(int windowID)
         {
-            string[] panels = ["主选项", "物品", "战斗"];
+            string[] panels = new string[] { "主选项", "物品", "战斗" };
             selectedPanel = GUILayout.Toolbar(selectedPanel, panels);
             switch (selectedPanel)
             {
@@ -247,28 +269,31 @@ namespace PackageLogistic
 
             GUILayout.Space(10);
             GUILayout.Label("启用或停止MOD运行");
-            enableMod!.Value = GUILayout.Toggle(enableMod.Value, "启用MOD");
+            enableMod.Value = GUILayout.Toggle(enableMod.Value, "启用MOD");
 
             GUILayout.Space(10);
             GUILayout.Label("自动补充背包中开启过滤的物品");
-            autoReplenishPackage!.Value = GUILayout.Toggle(autoReplenishPackage.Value, "自动补充");
+            autoReplenishPackage.Value = GUILayout.Toggle(autoReplenishPackage.Value, "自动补充");
+
+            GUILayout.Space(10);
+            useDeliveryForCraftAndBuild.Value = GUILayout.Toggle(useDeliveryForCraftAndBuild.Value, "制作和建筑时直接使用物流背包物品");
 
             GUILayout.Space(15);
             GUILayout.Label("自动对物流背包内的物品进行喷涂");
             GUILayout.BeginHorizontal();
-            autoSpray!.Value = GUILayout.Toggle(autoSpray.Value, "自动喷涂");
-            costProliferator!.Value = GUILayout.Toggle(costProliferator.Value, "消耗增产剂");
+            autoSpray.Value = GUILayout.Toggle(autoSpray.Value, "自动喷涂");
+            costProliferator.Value = GUILayout.Toggle(costProliferator.Value, "消耗增产剂");
             GUILayout.EndHorizontal();
 
             GUILayout.Space(15);
-            useStorege!.Value = GUILayout.Toggle(useStorege.Value, "从储物箱和储液罐回收物品");
+            useStorege.Value = GUILayout.Toggle(useStorege.Value, "从储物箱和储液罐回收物品");
 
             GUILayout.Space(15);
-            autoReplenishTPPFuel!.Value = GUILayout.Toggle(autoReplenishTPPFuel.Value, "自动为火力发电厂补充燃料");
+            autoReplenishTPPFuel.Value = GUILayout.Toggle(autoReplenishTPPFuel.Value, "自动为火力发电厂补充燃料");
             if (autoReplenishTPPFuel.Value)
             {
                 selectedFuelIndex = GUILayout.SelectionGrid(selectedFuelIndex, fuelOptions.Values.ToArray(), 4, GUI.skin.toggle);
-                fuelId!.Value = fuelOptions.Keys.ToArray()[selectedFuelIndex];
+                fuelId.Value = fuelOptions.Keys.ToArray()[selectedFuelIndex];
             }
 
             GUILayout.Space(5);
@@ -281,19 +306,19 @@ namespace PackageLogistic
 
             GUILayout.Space(10);
             GUILayout.Label("物流背包内所有建筑无限数量");
-            infBuildings!.Value = GUILayout.Toggle(infBuildings.Value, "无限建筑");
+            infBuildings.Value = GUILayout.Toggle(infBuildings.Value, "无限建筑");
 
             GUILayout.Space(15);
             GUILayout.Label("物流背包内所有矿物无限数量");
-            infVeins!.Value = GUILayout.Toggle(infVeins.Value, "无限矿物");
+            infVeins.Value = GUILayout.Toggle(infVeins.Value, "无限矿物");
 
             GUILayout.Space(15);
             GUILayout.Label("物流背包内所有物品无限数量(无法获取成就)");
-            infItems!.Value = GUILayout.Toggle(infItems.Value, "无限物品");
+            infItems.Value = GUILayout.Toggle(infItems.Value, "无限物品");
 
             GUILayout.Space(15);
             GUILayout.Label("沙土无限数量（固定为1G）");
-            infSand!.Value = GUILayout.Toggle(infSand.Value, "无限沙土");
+            infSand.Value = GUILayout.Toggle(infSand.Value, "无限沙土");
 
             GUILayout.Space(5);
             GUILayout.EndVertical();
@@ -305,11 +330,11 @@ namespace PackageLogistic
 
             GUILayout.Space(10);
             GUILayout.Label("物流背包内所有弹药无限数量");
-            infAmmo!.Value = GUILayout.Toggle(infAmmo.Value, "无限弹药");
+            infAmmo.Value = GUILayout.Toggle(infAmmo.Value, "无限弹药");
 
             GUILayout.Space(15);
             GUILayout.Label("物流背包内无人机与战舰无限数量");
-            infFleet!.Value = GUILayout.Toggle(infFleet.Value, "无限舰队");
+            infFleet.Value = GUILayout.Toggle(infFleet.Value, "无限舰队");
 
             GUILayout.Space(15);
             if (GUILayout.Button(new GUIContent("清理战场分析基站", "设置不掉落的物品将被丢弃"), GUILayout.Width(150)))
@@ -324,17 +349,17 @@ namespace PackageLogistic
         {
             // Logger.LogDebug("CheckTech");
 
-            if (GameMain.history.TechUnlocked(2307) && deliveryPackage!.colCount < 5)
+            if (GameMain.history.TechUnlocked(2307) && deliveryPackage.colCount < 5)
             {
                 deliveryPackage.colCount = 5;
                 deliveryPackage.NotifySizeChange();
             }
-            else if (GameMain.history.TechUnlocked(2304) && deliveryPackage!.colCount < 4)
+            else if (GameMain.history.TechUnlocked(2304) && deliveryPackage.colCount < 4)
             {
                 deliveryPackage.colCount = 4;
                 deliveryPackage.NotifySizeChange();
             }
-            else if (!GameMain.history.TechUnlocked(1608) && deliveryPackage!.colCount < 3 || !deliveryPackage!.unlocked)
+            else if (!GameMain.history.TechUnlocked(1608) && deliveryPackage.colCount < 3 || !deliveryPackage.unlocked)
             {
                 deliveryPackage.colCount = 3;
                 if (!deliveryPackage.unlocked)
@@ -407,56 +432,59 @@ namespace PackageLogistic
         void CreateDeliveryPackageItemIndex()
         {
             // Logger.LogDebug("CreateDeliveryPackageItemIndex");
-            deliveryPackageItems = [];
-            for (int index = 0; index < deliveryPackage!.gridLength; index++)
+            deliveryPackageItems = new Dictionary<int, int>();
+            lock (deliveryLock)
             {
-                DeliveryPackage.GRID grid = deliveryPackage.grids[index];
-                int max_count = Math.Min(grid.recycleCount, grid.stackSizeModified);
-                if (grid.itemId > 0)
+                for (int index = 0; index < deliveryPackage.gridLength; index++)
                 {
-                    if (!deliveryPackageItems.ContainsKey(grid.itemId))
-                        deliveryPackageItems.Add(grid.itemId, index);
-                    else
-                        deliveryPackageItems[grid.itemId] = index;
-
-
-                    ItemProto item = LDB.items.Select(grid.itemId);
-                    if (!item.CanBuild && stackSize > item.StackSize)
+                    DeliveryPackage.GRID grid = deliveryPackage.grids[index];
+                    int max_count = Math.Min(grid.recycleCount, grid.stackSizeModified);
+                    if (grid.itemId > 0)
                     {
-                        deliveryPackage.grids[index].stackSize = stackSize;
-                    }
+                        if (!deliveryPackageItems.ContainsKey(grid.itemId))
+                            deliveryPackageItems.Add(grid.itemId, index);
+                        else
+                            deliveryPackageItems[grid.itemId] = index;
 
 
-                    if (infItems!.Value)  // 无限物品模式
-                    {
-                        deliveryPackage.grids[index].count = max_count;
-                    }
-                    else
-                    {
-                        if (infVeins!.Value && IsVein(grid.itemId))  //无限矿物模式
+                        ItemProto item = LDB.items.Select(grid.itemId);
+                        if (!item.CanBuild && stackSize > item.StackSize)
                         {
-                            // 在无限矿物模式下，为防止氢溢出导致原油裂解反应阻塞，氢储量百分比设置为blockThreshold
-                            if (grid.itemId == 1120)
+                            deliveryPackage.grids[index].stackSize = stackSize;
+                        }
+
+
+                        if (infItems.Value)  // 无限物品模式
+                        {
+                            deliveryPackage.grids[index].count = max_count;
+                        }
+                        else
+                        {
+                            if (infVeins.Value && IsVein(grid.itemId))  //无限矿物模式
                             {
-                                max_count = (int)(max_count * hydrogenThreshold);
+                                // 在无限矿物模式下，为防止氢溢出导致原油裂解反应阻塞，氢储量百分比设置为blockThreshold
+                                if (grid.itemId == 1120)
+                                {
+                                    max_count = (int)(max_count * hydrogenThreshold);
+                                }
+                                deliveryPackage.grids[index].count = max_count;
                             }
-                            deliveryPackage.grids[index].count = max_count;
+                            if (infBuildings.Value && item.CanBuild)  //无限建筑模式
+                            {
+                                deliveryPackage.grids[index].count = max_count;
+                            }
+                            if (infAmmo.Value && item.isAmmo)   //无限弹药模式
+                            {
+                                deliveryPackage.grids[index].count = max_count;
+                            }
+                            if (infFleet.Value && item.isFighter)  //无限舰队模式
+                            {
+                                deliveryPackage.grids[index].count = max_count;
+                            }
                         }
-                        if (infBuildings!.Value && item.CanBuild)  //无限建筑模式
-                        {
-                            deliveryPackage.grids[index].count = max_count;
-                        }
-                        if (infAmmo!.Value && item.isAmmo)   //无限弹药模式
-                        {
-                            deliveryPackage.grids[index].count = max_count;
-                        }
-                        if (infFleet!.Value && item.isFighter)  //无限舰队模式
-                        {
-                            deliveryPackage.grids[index].count = max_count;
-                        }
-                    }
 
-                    SprayDeliveryPackageItem(index);
+                        SprayDeliveryPackageItem(index);
+                    }
                 }
             }
         }
@@ -464,7 +492,7 @@ namespace PackageLogistic
         void FindbattleBaseStorges()
         {
             // Logger.LogDebug("FindbattleBaseStorges");
-            battleBaseStorgeIDs = [];
+            battleBaseStorgeIDs = new HashSet<int>();
             for (int pIndex = GameMain.data.factories.Length - 1; pIndex >= 0; pIndex--)
             {
                 PlanetFactory pf = GameMain.data.factories[pIndex];
@@ -480,7 +508,7 @@ namespace PackageLogistic
 
         bool HasItem(int itemId)
         {
-            if (deliveryPackageItems.ContainsKey(itemId) && deliveryPackage!.grids[deliveryPackageItems[itemId]].count > 0)
+            if (deliveryPackageItems.ContainsKey(itemId) && deliveryPackage.grids[deliveryPackageItems[itemId]].count > 0)
             {
                 return true;
             }
@@ -492,7 +520,7 @@ namespace PackageLogistic
 
         static bool IsVein(int itemId)
         {
-            int[] items = [1000, 1116, 1120, 1121];  // 水，硫酸，氢，重氢
+            int[] items = new int[] { 1000, 1116, 1120, 1121 };  // 水，硫酸，氢，重氢
             if (items.Contains(itemId) || LDB.veins.GetVeinTypeByItemId(itemId) != EVeinType.None)
             {
                 return true;
@@ -508,9 +536,9 @@ namespace PackageLogistic
         // 对物流背包内物品（建筑物除外）进行增产剂喷涂，优先使用高阶增产剂。
         void SprayDeliveryPackageItem(int index)
         {
-            if (!autoSpray!.Value)
+            if (!autoSpray.Value)
                 return;
-            DeliveryPackage.GRID grid = deliveryPackage!.grids[index];
+            DeliveryPackage.GRID grid = deliveryPackage.grids[index];
             if (grid.itemId <= 0 || grid.count <= 0)
                 return;
             if (grid.itemId == 1141 || grid.itemId == 1142 || grid.itemId == 1143)
@@ -521,7 +549,7 @@ namespace PackageLogistic
             ItemProto item = LDB.items.Select(grid.itemId);
             if (item.CanBuild || item.isFighter)
                 return;
-            if (!costProliferator!.Value && grid.inc < grid.count * 4)
+            if (!costProliferator.Value && grid.inc < grid.count * 4)
             {
                 deliveryPackage.grids[index].inc = grid.count * 4;
                 return;
@@ -529,10 +557,10 @@ namespace PackageLogistic
 
             foreach (var proliferator in proliferators)
             {
-                int expectInc = grid.count * proliferator.Item2 - grid.inc;
+                int expectInc = grid.count * proliferator.Value - grid.inc;
                 if (expectInc <= 0)
                     break;
-                int realInc = GetInc(proliferator.Item1, expectInc);
+                int realInc = GetInc(proliferator.Key, expectInc);
                 if (realInc > 0)
                 {
                     deliveryPackage.grids[index].inc += realInc;
@@ -606,7 +634,7 @@ namespace PackageLogistic
 
 
         //仓储设备（储物箱，储液罐, 非战场分析基站）
-        void ProcessStorage(object? state)
+        void ProcessStorage(object state)
         {
             // Logger.LogDebug("ProcessStorage");
             try
@@ -619,7 +647,7 @@ namespace PackageLogistic
 
                     foreach (StorageComponent sc in pf.factoryStorage.storagePool)
                     {
-                        if (sc == null || sc.isEmpty || battleBaseStorgeIDs!.Contains(sc.id)) continue;
+                        if (sc == null || sc.isEmpty || battleBaseStorgeIDs.Contains(sc.id)) continue;
                         for (int i = sc.grids.Length - 1; i >= 0; i--)
                         {
                             StorageComponent.GRID grid = sc.grids[i];
@@ -668,7 +696,7 @@ namespace PackageLogistic
 
 
         //熔炉、制造台、原油精炼厂、化工厂、粒子对撞机
-        void ProcessAssembler(object? state)
+        void ProcessAssembler(object state)
         {
             // Logger.LogDebug("ProcessAssembler");
             try
@@ -714,7 +742,7 @@ namespace PackageLogistic
 
 
         // 采矿机、大型采矿机、抽水站、原油萃取站、轨道采集器
-        void ProcessMiner(object? state)
+        void ProcessMiner(object state)
         {
             // Logger.LogDebug("ProcessMiner");
             try
@@ -773,7 +801,7 @@ namespace PackageLogistic
         int ThermalPowerPlantFuel()
         {
             // Logger.LogDebug("thermalPowerPlantFuel");
-            if (fuelId!.Value != 0 && HasItem(fuelId.Value))  //手动选择燃料
+            if (fuelId.Value != 0 && HasItem(fuelId.Value))  //手动选择燃料
             {
                 return fuelId.Value;
             }
@@ -784,14 +812,14 @@ namespace PackageLogistic
             float count1114 = 0, count1120 = 0;
             if (deliveryPackageItems.ContainsKey(1114))
             {
-                var grid = deliveryPackage!.grids[deliveryPackageItems[1114]];
+                var grid = deliveryPackage.grids[deliveryPackageItems[1114]];
                 max1114 += grid.stackSizeModified;
                 count1114 += grid.count;
             }
 
             if (deliveryPackageItems.ContainsKey(1120))
             {
-                var grid = deliveryPackage!.grids[deliveryPackageItems[1120]];
+                var grid = deliveryPackage.grids[deliveryPackageItems[1120]];
                 max1120 += grid.stackSizeModified;
                 count1120 += grid.count;
             }
@@ -813,7 +841,7 @@ namespace PackageLogistic
         }
 
         //火力发电厂（煤）、核聚变电站、人造恒星、射线接受器
-        void ProcessPowerGenerator(object? state)
+        void ProcessPowerGenerator(object state)
         {
             // Logger.LogDebug("ProcessPowerGenerator");
             try
@@ -828,14 +856,22 @@ namespace PackageLogistic
                         if (pgc.id <= 0) continue;
                         if (pgc.gamma == true) // 射线接受器
                         {
-                            if (pgc.catalystPoint + pgc.catalystIncPoint < 3600)
+                            int catalystId = 1209;
+                            if (pgc.catalystCount == 0)
                             {
-                                int[] result = TakeItem(1209, 3);
+                                int[] result = TakeItem(catalystId, 3);
                                 if (result[0] > 0)
                                 {
-                                    pf.powerSystem.genPool[i].catalystId = 1209;
-                                    pf.powerSystem.genPool[i].catalystPoint += result[0] * 3600;
-                                    pf.powerSystem.genPool[i].catalystIncPoint += result[1] * 3600;
+                                    pf.powerSystem.genPool[i].SetNewCatalyst(catalystId, (short)result[0], (short)result[1]);
+                                }
+                            }
+                            else if (pgc.catalystId == catalystId && pgc.catalystCount < 3)
+                            {
+                                int[] result = TakeItem(catalystId, 3 - pgc.catalystCount);
+                                if (result[0] > 0)
+                                {
+                                    pf.powerSystem.genPool[i].catalystCount += (short)result[0];
+                                    pf.powerSystem.genPool[i].catalystInc += (short)result[1];
                                 }
                             }
                             if (pgc.productId > 0 && pgc.productCount >= 1)
@@ -850,7 +886,7 @@ namespace PackageLogistic
                         switch (pgc.fuelMask)
                         {
                             case 1:
-                                if (autoReplenishTPPFuel!.Value)
+                                if (autoReplenishTPPFuel.Value)
                                 {
                                     fuelId = ThermalPowerPlantFuel();
                                 }
@@ -867,16 +903,22 @@ namespace PackageLogistic
                         {
                             continue;
                         }
-                        if (fuelId != pgc.fuelId && pgc.fuelCount == 0)
+                        if (pgc.fuelCount == 0)
                         {
                             int[] result = TakeItem(fuelId, 5);
-                            pf.powerSystem.genPool[i].SetNewFuel(fuelId, (short)result[0], (short)result[1]);
+                            if (result[0] > 0)
+                            {
+                                pf.powerSystem.genPool[i].SetNewFuel(fuelId, (short)result[0], (short)result[1]);
+                            }
                         }
                         else if (fuelId == pgc.fuelId && pgc.fuelCount < 5)
                         {
                             int[] result = TakeItem(fuelId, 5 - pgc.fuelCount);
-                            pf.powerSystem.genPool[i].fuelCount += (short)result[0];
-                            pf.powerSystem.genPool[i].fuelInc += (short)result[1];
+                            if (result[0] > 0)
+                            {
+                                pf.powerSystem.genPool[i].fuelCount += (short)result[0];
+                                pf.powerSystem.genPool[i].fuelInc += (short)result[1];
+                            }
                         }
                     }
                 }
@@ -903,7 +945,7 @@ namespace PackageLogistic
         /// For charge state (1): Takes empty items up to 5 and removes full items
         /// Updates the task state on completion
         /// </remarks>
-        void ProcessPowerExchanger(object? state)
+        void ProcessPowerExchanger(object state)
         {
             // Logger.LogDebug("ProcessPowerExchanger");
             try
@@ -955,7 +997,7 @@ namespace PackageLogistic
         }
 
         //火箭发射井
-        void ProcessSilo(object? state)
+        void ProcessSilo(object state)
         {
             // Logger.LogDebug("ProcessSilo");
             try
@@ -989,7 +1031,7 @@ namespace PackageLogistic
         }
 
         //电磁弹射器
-        void ProcessEjector(object? state)
+        void ProcessEjector(object state)
         {
             // Logger.LogDebug("ProcessEjector");
             try
@@ -1023,7 +1065,7 @@ namespace PackageLogistic
         }
 
         //研究站
-        void ProcessLab(object? state)
+        void ProcessLab(object state)
         {
             // Logger.LogDebug("ProcessLab");
             try
@@ -1081,7 +1123,7 @@ namespace PackageLogistic
         }
 
         // 高斯机枪塔,导弹防御塔，聚爆加农炮，磁化电浆炮
-        void ProcessTurret(object? state)
+        void ProcessTurret(object state)
         {
             // Logger.LogDebug("ProcessTurret");
             try
@@ -1121,12 +1163,12 @@ namespace PackageLogistic
         // 1. 自动添加战斗无人机，优先添加高级别无人机
         // 2. 从输出分区里回收物品
         // 3. 向输入分区里设置了过滤的格子投放物品
-        void ProcessBattleBase(object? state)
+        void ProcessBattleBase(object state)
         {
             // Logger.LogDebug("ProcessBattleBase");
             try
             {
-                int[] fighters = [5103, 5102, 5101];
+                int[] fighters = new int[] { 5103, 5102, 5101 };
                 for (int pIndex = GameMain.data.factories.Length - 1; pIndex >= 0; pIndex--)
                 {
                     PlanetFactory pf = GameMain.data.factories[pIndex];
@@ -1206,7 +1248,7 @@ namespace PackageLogistic
             // Logger.LogDebug("ClearBattleBase");
             try
             {
-                var bans = GameMain.data.trashSystem.enemyDropBans;
+                var trashSystem = GameMain.data.trashSystem;
                 for (int pIndex = GameMain.data.factories.Length - 1; pIndex >= 0; pIndex--)
                 {
                     PlanetFactory pf = GameMain.data.factories[pIndex];
@@ -1220,7 +1262,7 @@ namespace PackageLogistic
                         for (int i = sc.grids.Length - 1; i >= 0; i--)
                         {
                             StorageComponent.GRID grid = sc.grids[i];
-                            if (bans.Contains(grid.itemId))
+                            if (grid.itemId > 0 && trashSystem.IsEnemyDropBanned(pf.planetId, grid.itemId))
                             {
                                 sc.grids[i].count = 0;
                                 sc.grids[i].inc = 0;
@@ -1239,7 +1281,7 @@ namespace PackageLogistic
 
 
         // 对物品清单内开启了过滤的物品进行自动补充
-        void ProcessPackage(object? state)
+        void ProcessPackage(object state)
         {
             // Logger.LogDebug("ProcessPackage");
             try
@@ -1287,33 +1329,36 @@ namespace PackageLogistic
         int[] AddItem(int itemId, int count, int inc, bool assembler = true)
         {
             if (itemId <= 0 || count <= 0 || !deliveryPackageItems.ContainsKey(itemId))
-                return [0, 0];
+                return new int[] { 0, 0 };
             int index = deliveryPackageItems[itemId];
-            if (index < 0 || deliveryPackage!.grids[index].itemId != itemId)
-                return [0, 0];
+            lock (deliveryLock)
+            {
+                if (index < 0 || deliveryPackage.grids[index].itemId != itemId)
+                    return new int[] { 0, 0 };
 
-            int max_count = Math.Min(deliveryPackage.grids[index].recycleCount, deliveryPackage.grids[index].stackSizeModified);
-            if (assembler == false && itemId == 1120)  // 当氢气储量超过阈值后，不再接收非制造设备(轨道采集器)的氢气，以防止阻塞原油裂解反应。
-                max_count = (int)(Math.Min(deliveryPackage.grids[index].recycleCount, deliveryPackage.grids[index].stackSizeModified) * hydrogenThreshold);
-            int quota = max_count - deliveryPackage.grids[index].count;
-            if (quota <= 0)
-            {
-                return [0, 0];
-            }
-            if (count <= quota)
-            {
-                deliveryPackage.grids[index].count += count;
-                deliveryPackage.grids[index].inc += inc;
-                SprayDeliveryPackageItem(index);
-                return [count, inc];
-            }
-            else
-            {
-                deliveryPackage.grids[index].count = max_count;
-                int realInc = SplitInc(count, inc, quota);
-                deliveryPackage.grids[index].inc += realInc;
-                SprayDeliveryPackageItem(index);
-                return [quota, realInc];
+                int max_count = Math.Min(deliveryPackage.grids[index].recycleCount, deliveryPackage.grids[index].stackSizeModified);
+                if (assembler == false && itemId == 1120)  // 当氢气储量超过阈值后，不再接收非制造设备(轨道采集器)的氢气，以防止阻塞原油裂解反应。
+                    max_count = (int)(Math.Min(deliveryPackage.grids[index].recycleCount, deliveryPackage.grids[index].stackSizeModified) * hydrogenThreshold);
+                int quota = max_count - deliveryPackage.grids[index].count;
+                if (quota <= 0)
+                {
+                    return new int[] { 0, 0 };
+                }
+                if (count <= quota)
+                {
+                    deliveryPackage.grids[index].count += count;
+                    deliveryPackage.grids[index].inc += inc;
+                    SprayDeliveryPackageItem(index);
+                    return new int[] { count, inc };
+                }
+                else
+                {
+                    deliveryPackage.grids[index].count = max_count;
+                    int realInc = SplitInc(count, inc, quota);
+                    deliveryPackage.grids[index].inc += realInc;
+                    SprayDeliveryPackageItem(index);
+                    return new int[] { quota, realInc };
+                }
             }
         }
 
@@ -1327,31 +1372,36 @@ namespace PackageLogistic
         int[] TakeItem(int itemId, int count)
         {
             if (itemId <= 0 || count <= 0 || !deliveryPackageItems.ContainsKey(itemId))
-                return [0, 0];
+                return new int[] { 0, 0 };
             int index = deliveryPackageItems[itemId];
-            if (index < 0 || deliveryPackage!.grids[index].itemId != itemId)
-                return [0, 0];
-            if (deliveryPackage.grids[index].count <= deliveryPackage.grids[index].requireCount)
-                return [0, 0];
-            int quota = deliveryPackage.grids[index].count - deliveryPackage.grids[index].requireCount;
-            if (count <= quota)
+            lock (deliveryLock)
             {
-                int realInc = SplitInc(deliveryPackage.grids[index].count, deliveryPackage.grids[index].inc, count);
-                deliveryPackage.grids[index].count -= count;
-                deliveryPackage.grids[index].inc -= realInc;
-                return [count, realInc];
-            }
-            else
-            {
-                int realInc = SplitInc(deliveryPackage.grids[index].count, deliveryPackage.grids[index].inc, quota);
-                deliveryPackage.grids[index].count -= quota;
-                deliveryPackage.grids[index].inc -= realInc;
-                return [quota, realInc];
+                if (index < 0 || deliveryPackage.grids[index].itemId != itemId)
+                    return new int[] { 0, 0 };
+                if (deliveryPackage.grids[index].count <= deliveryPackage.grids[index].requireCount)
+                    return new int[] { 0, 0 };
+                int quota = deliveryPackage.grids[index].count - deliveryPackage.grids[index].requireCount;
+                if (count <= quota)
+                {
+                    int realInc = SplitInc(deliveryPackage.grids[index].count, deliveryPackage.grids[index].inc, count);
+                    deliveryPackage.grids[index].count -= count;
+                    deliveryPackage.grids[index].inc -= realInc;
+                    return new int[] { count, realInc };
+                }
+                else
+                {
+                    int realInc = SplitInc(deliveryPackage.grids[index].count, deliveryPackage.grids[index].inc, quota);
+                    deliveryPackage.grids[index].count -= quota;
+                    deliveryPackage.grids[index].inc -= realInc;
+                    return new int[] { quota, realInc };
+                }
             }
         }
 
-        static int SplitInc(int count, int inc, int expectCount)
+        internal static int SplitInc(int count, int inc, int expectCount)
         {
+            if (count <= 0 || expectCount <= 0)
+                return 0;
             int num1 = inc / count;
             int num2 = inc - num1 * count;
             count -= expectCount;
@@ -1400,6 +1450,544 @@ namespace PackageLogistic
             }
         }
 
+    }
+
+    internal static class DeliveryCraftBuildPatches
+    {
+        private struct DeliverySnapshotItem
+        {
+            public int count;
+            public int inc;
+        }
+
+        internal struct TakeTailState
+        {
+            public int itemId;
+            public int count;
+        }
+
+        private static StorageComponent activeForgeTestStorage;
+        private static readonly Dictionary<int, int> forgeTestDelivery = new Dictionary<int, int>();
+
+        private static StorageComponent activeBuildTmpPackage;
+        private static readonly Dictionary<int, DeliverySnapshotItem> buildTmpDelivery = new Dictionary<int, DeliverySnapshotItem>();
+
+        private static bool IsCraftBuildEnabled()
+        {
+            return PackageLogistic.Instance != null
+                && PackageLogistic.Instance.enableMod != null
+                && PackageLogistic.Instance.enableMod.Value
+                && PackageLogistic.Instance.useDeliveryForCraftAndBuild != null
+                && PackageLogistic.Instance.useDeliveryForCraftAndBuild.Value
+                && GameMain.mainPlayer != null
+                && GameMain.mainPlayer.deliveryPackage != null;
+        }
+
+        private static bool IsPlayerPackage(StorageComponent storage)
+        {
+            return storage != null
+                && GameMain.mainPlayer != null
+                && ReferenceEquals(storage, GameMain.mainPlayer.package);
+        }
+
+        private static int GetActiveGridLimit(DeliveryPackage dp)
+        {
+            if (dp == null || dp.grids == null)
+                return 0;
+            return Math.Min(dp.gridLength, dp.grids.Length);
+        }
+
+        private static int GetDeliveryItemCount(DeliveryPackage dp, int itemId, out int totalInc)
+        {
+            totalInc = 0;
+            if (dp == null || dp.grids == null || itemId <= 0)
+                return 0;
+            int totalCount = 0;
+            lock (PackageLogistic.deliveryLock)
+            {
+                int limit = GetActiveGridLimit(dp);
+                for (int i = 0; i < limit; i++)
+                {
+                    if (dp.grids[i].itemId == itemId && dp.grids[i].count > 0)
+                    {
+                        totalCount += dp.grids[i].count;
+                        totalInc += dp.grids[i].inc;
+                    }
+                }
+            }
+            return totalCount;
+        }
+
+        private static int TakeFromDeliveryPackage(DeliveryPackage dp, int itemId, int needCount, out int takenInc)
+        {
+            takenInc = 0;
+            if (dp == null || dp.grids == null || itemId <= 0 || needCount <= 0)
+                return 0;
+            int taken = 0;
+            lock (PackageLogistic.deliveryLock)
+            {
+                int limit = GetActiveGridLimit(dp);
+                for (int i = limit - 1; i >= 0 && needCount > 0; i--)
+                {
+                    if (dp.grids[i].itemId == itemId && dp.grids[i].count > 0)
+                    {
+                        int curCount = dp.grids[i].count;
+                        int curInc = dp.grids[i].inc;
+                        if (curCount > needCount)
+                        {
+                            int split = PackageLogistic.SplitInc(curCount, curInc, needCount);
+                            dp.grids[i].count = curCount - needCount;
+                            dp.grids[i].inc = curInc - split;
+                            taken += needCount;
+                            takenInc += split;
+                            needCount = 0;
+                        }
+                        else
+                        {
+                            dp.grids[i].count = 0;
+                            dp.grids[i].inc = 0;
+                            taken += curCount;
+                            takenInc += curInc;
+                            needCount -= curCount;
+                        }
+                    }
+                }
+            }
+            return taken;
+        }
+
+        private static int TakeFromBuildTmpDelivery(int itemId, int needCount, out int takenInc)
+        {
+            takenInc = 0;
+            if (itemId <= 0 || needCount <= 0)
+                return 0;
+            DeliverySnapshotItem snap;
+            if (!buildTmpDelivery.TryGetValue(itemId, out snap) || snap.count <= 0)
+                return 0;
+
+            int taken;
+            if (snap.count > needCount)
+            {
+                taken = needCount;
+                takenInc = PackageLogistic.SplitInc(snap.count, snap.inc, taken);
+                snap.count -= taken;
+                snap.inc -= takenInc;
+            }
+            else
+            {
+                taken = snap.count;
+                takenInc = snap.inc;
+                snap.count = 0;
+                snap.inc = 0;
+            }
+            buildTmpDelivery[itemId] = snap;
+            return taken;
+        }
+
+        private static void SnapshotDeliveryForBuild(StorageComponent tmpPkg, Player player)
+        {
+            if (!IsCraftBuildEnabled() || tmpPkg == null || player == null || !ReferenceEquals(player, GameMain.mainPlayer))
+            {
+                activeBuildTmpPackage = null;
+                return;
+            }
+            DeliveryPackage dp = player.deliveryPackage;
+            if (dp == null || dp.grids == null)
+            {
+                activeBuildTmpPackage = null;
+                return;
+            }
+            activeBuildTmpPackage = tmpPkg;
+            buildTmpDelivery.Clear();
+            lock (PackageLogistic.deliveryLock)
+            {
+                int limit = GetActiveGridLimit(dp);
+                for (int i = 0; i < limit; i++)
+                {
+                    int id = dp.grids[i].itemId;
+                    int cnt = dp.grids[i].count;
+                    if (id > 0 && cnt > 0)
+                    {
+                        DeliverySnapshotItem snap;
+                        buildTmpDelivery.TryGetValue(id, out snap);
+                        snap.count += cnt;
+                        snap.inc += dp.grids[i].inc;
+                        buildTmpDelivery[id] = snap;
+                    }
+                }
+            }
+        }
+
+        private static void AddToIncTable(int[] incTable, int count, int inc)
+        {
+            if (incTable == null || incTable.Length == 0 || count <= 0)
+                return;
+            int maxIdx = incTable.Length - 1;
+            int level = inc / count;
+            int highCount = inc - count * level;
+            int lowCount = count - highCount;
+            int idx1 = level < 0 ? 0 : (level > maxIdx ? maxIdx : level);
+            int idx2 = (level + 1) < 0 ? 0 : ((level + 1) > maxIdx ? maxIdx : (level + 1));
+            incTable[idx1] += lowCount;
+            incTable[idx2] += highCount;
+        }
+
+        // --- 手动制作：将物流背包物品纳入合成预测与校验 ---
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(MechaForge), "TryAddTaskIterate")]
+        private static void MechaForge_TryAddTaskIterate_Prefix(MechaForge __instance, StorageComponent ____test_storage, int ___iterLevel)
+        {
+            if (___iterLevel != 0)
+                return;
+            if (!IsCraftBuildEnabled() || ____test_storage == null || __instance.player == null || !ReferenceEquals(__instance.player, GameMain.mainPlayer))
+            {
+                activeForgeTestStorage = null;
+                return;
+            }
+            DeliveryPackage dp = __instance.player.deliveryPackage;
+            if (dp == null || dp.grids == null)
+            {
+                activeForgeTestStorage = null;
+                return;
+            }
+            activeForgeTestStorage = ____test_storage;
+            forgeTestDelivery.Clear();
+            lock (PackageLogistic.deliveryLock)
+            {
+                int limit = GetActiveGridLimit(dp);
+                for (int i = 0; i < limit; i++)
+                {
+                    int id = dp.grids[i].itemId;
+                    int cnt = dp.grids[i].count;
+                    if (id > 0 && cnt > 0)
+                    {
+                        int cur;
+                        forgeTestDelivery.TryGetValue(id, out cur);
+                        forgeTestDelivery[id] = cur + cnt;
+                    }
+                }
+            }
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(MechaForge), "TryAddTaskIterate")]
+        private static void MechaForge_TryAddTaskIterate_Postfix(int ___iterLevel)
+        {
+            if (___iterLevel == 0)
+            {
+                activeForgeTestStorage = null;
+            }
+        }
+
+        // --- 建筑预览与蓝图校验：同步物流背包快照到 BuildTool.tmpPackage ---
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(BuildTool), "_GameTick")]
+        private static void BuildTool_GameTick_Prefix(BuildTool __instance, ref StorageComponent ___tmpPackage)
+        {
+            if (!IsCraftBuildEnabled() || !__instance.active || __instance.player == null || __instance.player.package == null)
+            {
+                activeBuildTmpPackage = null;
+                return;
+            }
+            if (___tmpPackage == null)
+            {
+                ___tmpPackage = new StorageComponent(__instance.player.package.size);
+            }
+            SnapshotDeliveryForBuild(___tmpPackage, __instance.player);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(BuildTool), "_GameTick")]
+        private static void BuildTool_GameTick_Postfix()
+        {
+            activeBuildTmpPackage = null;
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(BuildTool_BlueprintPaste), "DetermineReforms")]
+        private static void BlueprintPaste_DetermineReforms_Postfix(BuildTool_BlueprintPaste __instance, StorageComponent ___tmpPackage)
+        {
+            if (activeBuildTmpPackage != null)
+            {
+                SnapshotDeliveryForBuild(___tmpPackage, __instance.player);
+            }
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(BuildTool_BlueprintPaste), "CalculateReformData")]
+        private static void BlueprintPaste_CalculateReformData_Postfix(BuildTool_BlueprintPaste __instance, StorageComponent ___tmpPackage)
+        {
+            if (activeBuildTmpPackage != null)
+            {
+                SnapshotDeliveryForBuild(___tmpPackage, __instance.player);
+            }
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(BuildTool_Reform), "GetNeedSandCountByInc")]
+        private static void BuildTool_Reform_GetNeedSandCountByInc_Prefix(BuildTool_Reform __instance, ref StorageComponent ___tmpPackage)
+        {
+            if (!IsCraftBuildEnabled() || __instance.player == null || __instance.player.package == null)
+                return;
+            if (___tmpPackage == null)
+            {
+                ___tmpPackage = new StorageComponent(__instance.player.package.size);
+            }
+            SnapshotDeliveryForBuild(___tmpPackage, __instance.player);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(BuildTool_Reform), "GetNeedSandCountByInc")]
+        private static void BuildTool_Reform_GetNeedSandCountByInc_Postfix(BuildTool_Reform __instance)
+        {
+            if (!__instance.active)
+            {
+                activeBuildTmpPackage = null;
+            }
+        }
+
+        // --- 背包统计与取物：普通背包不足时自动从物流背包补充 ---
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(StorageComponent), "GetItemCount", new Type[] { typeof(int) })]
+        private static void Storage_GetItemCount_Postfix(StorageComponent __instance, int itemId, ref int __result)
+        {
+            if (!IsCraftBuildEnabled() || itemId <= 0 || !IsPlayerPackage(__instance))
+                return;
+            int unusedInc;
+            __result += GetDeliveryItemCount(GameMain.mainPlayer.deliveryPackage, itemId, out unusedInc);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(StorageComponent), "GetItemCount",
+            new Type[] { typeof(int), typeof(int) },
+            new ArgumentType[] { ArgumentType.Normal, ArgumentType.Out })]
+        private static void Storage_GetItemCountInc_Postfix(StorageComponent __instance, int itemId, ref int inc, ref int __result)
+        {
+            if (!IsCraftBuildEnabled() || itemId <= 0 || !IsPlayerPackage(__instance))
+                return;
+            int extraInc;
+            int extraCount = GetDeliveryItemCount(GameMain.mainPlayer.deliveryPackage, itemId, out extraInc);
+            __result += extraCount;
+            inc += extraInc;
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(StorageComponent), "TakeItem",
+            new Type[] { typeof(int), typeof(int), typeof(int) },
+            new ArgumentType[] { ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Out })]
+        private static void Storage_TakeItem_Postfix(StorageComponent __instance, int itemId, int count, ref int inc, ref int __result)
+        {
+            if (!IsCraftBuildEnabled() || itemId <= 0 || count <= 0 || __result >= count)
+                return;
+            int remain = count - __result;
+            if (ReferenceEquals(__instance, activeForgeTestStorage))
+            {
+                int avail;
+                if (forgeTestDelivery.TryGetValue(itemId, out avail) && avail > 0)
+                {
+                    int take = Math.Min(remain, avail);
+                    forgeTestDelivery[itemId] = avail - take;
+                    __result += take;
+                }
+            }
+            else if (IsPlayerPackage(__instance))
+            {
+                int extraInc;
+                int taken = TakeFromDeliveryPackage(GameMain.mainPlayer.deliveryPackage, itemId, remain, out extraInc);
+                if (taken > 0)
+                {
+                    __result += taken;
+                    inc += extraInc;
+                }
+            }
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(StorageComponent), "TakeTailItems",
+            new Type[] { typeof(int), typeof(int), typeof(int), typeof(bool) },
+            new ArgumentType[] { ArgumentType.Ref, ArgumentType.Ref, ArgumentType.Out, ArgumentType.Normal })]
+        private static void Storage_TakeTailItems_Prefix(StorageComponent __instance, ref int itemId, ref int count, out TakeTailState __state)
+        {
+            __state = default(TakeTailState);
+            if (!IsCraftBuildEnabled() || itemId <= 0 || count <= 0)
+                return;
+            if (ReferenceEquals(__instance, activeBuildTmpPackage) || IsPlayerPackage(__instance))
+            {
+                __state.itemId = itemId;
+                __state.count = count;
+            }
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(StorageComponent), "TakeTailItems",
+            new Type[] { typeof(int), typeof(int), typeof(int), typeof(bool) },
+            new ArgumentType[] { ArgumentType.Ref, ArgumentType.Ref, ArgumentType.Out, ArgumentType.Normal })]
+        private static void Storage_TakeTailItems_Postfix(StorageComponent __instance, ref int itemId, ref int count, ref int inc, TakeTailState __state)
+        {
+            if (__state.itemId <= 0 || count >= __state.count)
+                return;
+            int remain = __state.count - count;
+            int extra = 0;
+            int extraInc = 0;
+            if (ReferenceEquals(__instance, activeBuildTmpPackage))
+            {
+                extra = TakeFromBuildTmpDelivery(__state.itemId, remain, out extraInc);
+            }
+            else if (IsPlayerPackage(__instance))
+            {
+                extra = TakeFromDeliveryPackage(GameMain.mainPlayer.deliveryPackage, __state.itemId, remain, out extraInc);
+            }
+            if (extra > 0)
+            {
+                itemId = __state.itemId;
+                count += extra;
+                inc += extraInc;
+            }
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(StorageComponent), "TakeTailItemsWithIncTable")]
+        private static void Storage_TakeTailItemsWithIncTable_Prefix(StorageComponent __instance, int itemId, ref int count, out TakeTailState __state)
+        {
+            __state = default(TakeTailState);
+            if (!IsCraftBuildEnabled() || itemId <= 0 || count <= 0)
+                return;
+            if (ReferenceEquals(__instance, activeBuildTmpPackage) || IsPlayerPackage(__instance))
+            {
+                __state.itemId = itemId;
+                __state.count = count;
+            }
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(StorageComponent), "TakeTailItemsWithIncTable")]
+        private static void Storage_TakeTailItemsWithIncTable_Postfix(StorageComponent __instance, int itemId, ref int count, ref int inc, ref int[] incTable, TakeTailState __state)
+        {
+            if (__state.itemId <= 0 || count >= __state.count)
+                return;
+            int remain = __state.count - count;
+            int extra = 0;
+            int extraInc = 0;
+            if (ReferenceEquals(__instance, activeBuildTmpPackage))
+            {
+                extra = TakeFromBuildTmpDelivery(__state.itemId, remain, out extraInc);
+            }
+            else if (IsPlayerPackage(__instance))
+            {
+                extra = TakeFromDeliveryPackage(GameMain.mainPlayer.deliveryPackage, __state.itemId, remain, out extraInc);
+            }
+            if (extra > 0)
+            {
+                count += extra;
+                inc += extraInc;
+                AddToIncTable(incTable, extra, extraInc);
+            }
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(StorageComponent), "TakeTailItemsByIncTable")]
+        private static void Storage_TakeTailItemsByIncTable_Postfix(StorageComponent __instance, int itemId, ref int count, ref int[] incTable, ref bool __result)
+        {
+            if (!IsCraftBuildEnabled() || __result || itemId <= 0 || incTable == null || !IsPlayerPackage(__instance))
+                return;
+            int remain = 0;
+            for (int i = 0; i < incTable.Length; i++)
+            {
+                if (incTable[i] > 0)
+                    remain += incTable[i];
+            }
+            if (remain <= 0)
+            {
+                __result = true;
+                return;
+            }
+            int extraInc;
+            int extra = TakeFromDeliveryPackage(GameMain.mainPlayer.deliveryPackage, itemId, remain, out extraInc);
+            if (extra > 0)
+            {
+                count += extra;
+                int left = extra;
+                for (int i = 0; i < incTable.Length && left > 0; i++)
+                {
+                    if (incTable[i] > 0)
+                    {
+                        int dec = Math.Min(incTable[i], left);
+                        incTable[i] -= dec;
+                        left -= dec;
+                    }
+                }
+            }
+            bool allSatisfied = true;
+            for (int i = 0; i < incTable.Length; i++)
+            {
+                if (incTable[i] > 0)
+                {
+                    allSatisfied = false;
+                    break;
+                }
+            }
+            __result = allSatisfied;
+        }
+
+        // --- 机甲建筑无人机：统计可建造物品时包含物流背包 ---
+        public static void AddDeliveryConstructables(ConstructionModuleComponent cmc, Player player, ref int totalHaveCount)
+        {
+            if (!IsCraftBuildEnabled() || cmc == null || cmc.entityId != 0 || player == null || !ReferenceEquals(player, GameMain.mainPlayer))
+                return;
+            DeliveryPackage dp = player.deliveryPackage;
+            if (dp == null || dp.grids == null || cmc.constructableCountsInStorage == null)
+                return;
+            lock (PackageLogistic.deliveryLock)
+            {
+                int limit = GetActiveGridLimit(dp);
+                for (int i = 0; i < limit; i++)
+                {
+                    int itemId = dp.grids[i].itemId;
+                    int cnt = dp.grids[i].count;
+                    if (cnt > 0 && itemId > 0 && ItemProto.constructableIdHash.Contains(itemId))
+                    {
+                        int idx = ItemProto.constructableIndiceById[itemId];
+                        if (idx >= 0 && idx < cmc.constructableCountsInStorage.Length)
+                        {
+                            cmc.constructableCountsInStorage[idx].haveCount += cnt;
+                            totalHaveCount += cnt;
+                        }
+                    }
+                }
+            }
+        }
+
+        [HarmonyTranspiler]
+        [HarmonyPatch(typeof(ConstructionModuleComponent), "PlaceItems")]
+        private static IEnumerable<CodeInstruction> ConstructionModule_PlaceItems_Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var codes = new List<CodeInstruction>(instructions);
+            var sizeField = AccessTools.Field(typeof(StorageComponent), "size");
+            var addMethod = AccessTools.Method(typeof(DeliveryCraftBuildPatches), "AddDeliveryConstructables");
+            for (int i = 0; i < codes.Count - 2; i++)
+            {
+                if (codes[i].opcode == OpCodes.Ldfld && object.Equals(codes[i].operand, sizeField)
+                    && (codes[i + 1].opcode == OpCodes.Blt_S || codes[i + 1].opcode == OpCodes.Blt)
+                    && (codes[i + 2].opcode == OpCodes.Br || codes[i + 2].opcode == OpCodes.Br_S))
+                {
+                    var insert = new CodeInstruction[]
+                    {
+                        new CodeInstruction(OpCodes.Ldarg_0),
+                        new CodeInstruction(OpCodes.Ldarg_2),
+                        new CodeInstruction(OpCodes.Ldloca_S, (byte)0),
+                        new CodeInstruction(OpCodes.Call, addMethod)
+                    };
+                    if (codes[i + 2].labels.Count > 0)
+                    {
+                        insert[0].labels.AddRange(codes[i + 2].labels);
+                        codes[i + 2].labels.Clear();
+                    }
+                    codes.InsertRange(i + 2, insert);
+                    break;
+                }
+            }
+            return codes;
+        }
     }
 
 }
