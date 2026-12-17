@@ -5,6 +5,13 @@
 ## 介绍
 - 自动为各生产设施提供原材料，并回收产物至配送物流背包。
 - 自动为各物品消耗设施与发电设施（火力发电厂、核聚变电站、人造恒星、射线接收器等）提供原材料与燃料，已适配 `0.10.34+` 新版射线接收器催化剂接口。
+- **星环限制模式（默认关闭，可在 `Ctrl + L` 或科技树「星环」页开启）**：
+  - 为了防止过于轮椅而增加的略微限制模式，该玩法想法借鉴了另一个戴森球计划模组**「星环」（ProjectOrbitalRing）**。
+  - 在行星赤道（纬度 `±5°` 内）架设高度 `≥ 10` 格的传送带即可构筑星环，按传送带等级逐级解锁覆盖经度范围内（全纬度）的能力，拉满 360° 一圈即算星环构筑完成：
+    - **星环 I（1级传送带）**：覆盖经度范围内解锁远程收发物品能力。
+    - **星环 II（2级传送带）**：覆盖经度范围内解锁无线输电功能（免去电线杆，电量仍由当前星球发电设施承担）。
+    - **星环 III（3级传送带）**：覆盖经度范围内自动开采全部矿脉（遵循采矿科技速度与消耗倍率，矿物直接收入物流背包）。
+  - 在游戏原版科技树（按 `T` 打开）顶部新增**「星环」**标签页，实时显示当前星球与全星系的星环等级、三级覆盖进度、360° 经度覆盖雷达图与构筑完成状态。
 - **制作和建筑时直接使用物流背包物品（可设置，默认开启）**：
   - 手动制作（`F` 合成器）：自动将物流背包材料纳入可合成数量预测、递归合成判定与实际消耗。
   - 普通建造 / 拖拽建造 / 升级 / 铺设地基：建造栏合并显示普通背包与物流背包数量，普通背包为 0 时也可直接从物流背包建造。
@@ -54,6 +61,13 @@ Completely eliminates the need for conveyors and sorters, improving game perform
 ## Features
 - Automatically provides raw materials to production facilities and recovers products to the delivery package.
 - Automatically provides fuel and materials to power generators (Thermal Power Plants, Mini Fusion Power Plants, Artificial Stars, Ray Receivers) and other consumption facilities — fixed and adapted for DSP `0.10.34+` catalyst APIs.
+- **Star Ring Restriction Mode (off by default, toggleable in `Ctrl + L` or the Tech Tree "星环" tab)**:
+  - An optional light restriction mode added to keep gameplay from feeling overly overpowered; this concept is inspired by another Dyson Sphere Program mod, **星环 (ProjectOrbitalRing)**.
+  - Build belts along a planet's equator (within `±5°` latitude) at height `≥ 10` to construct a Star Ring; completing a full `360°` loop marks the Star Ring constructed:
+    - **Star Ring I (Mk.I Belt)**: enables remote item logistics across covered longitudes (all latitudes).
+    - **Star Ring II (Mk.II Belt)**: adds wireless power distribution across covered longitudes (no power poles needed; power is still supplied by the planet's generators).
+    - **Star Ring III (Mk.III Belt)**: adds automatic mining of all veins within covered longitudes (respects mining speed & consumption tech; ores go directly into the delivery package).
+  - Adds a dedicated **星环 (Star Ring)** tab directly inside the in-game Tech Tree (`T`), displaying current level, tier coverage progress bars, a live `360°` equatorial coverage radar, and completion status.
 - **Direct Crafting & Building from Delivery Package (configurable, enabled by default)**:
   - Hand-crafting (`F` Replicator): includes delivery package items in craftable count prediction, recursive sub-recipe checks, and material consumption.
   - Building / Drag-building / Upgrading / Terraforming (Foundations): build bar displays combined inventory + delivery package counts and allows building directly even when the main inventory has 0.

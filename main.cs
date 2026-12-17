@@ -15,11 +15,12 @@ namespace PackageLogistic
     {
         public const string GUID = "com.qlvlp.dsp.PackageLogistic";
         public const string NAME = "PackageLogistic";
-        public const string VERSION = "1.1.9";
+        public const string VERSION = "1.2.0";
 
         internal static PackageLogistic Instance;
         internal static readonly object deliveryLock = new object();
         private Harmony harmony;
+        private double starRingMineTimer = 0.0;
 
         private ConfigEntry<bool> autoSpray;
         private ConfigEntry<bool> costProliferator;
@@ -33,6 +34,7 @@ namespace PackageLogistic
         private ConfigEntry<bool> autoReplenishPackage;
         private ConfigEntry<bool> autoReplenishTPPFuel;
         internal ConfigEntry<bool> useDeliveryForCraftAndBuild;
+        internal ConfigEntry<bool> starRingMode;
 
         private HashSet<int> battleBaseStorgeIDs;
 
@@ -52,7 +54,7 @@ namespace PackageLogistic
         private const float hydrogenThreshold = 0.6f;
 
         private bool showGUI = false;
-        private Rect windowRect = new Rect(700, 250, 500, 435);
+        private Rect windowRect = new Rect(700, 220, 520, 520);
         private readonly Texture2D windowTexture = new Texture2D(10, 10);
         private int selectedPanel = 0;
 
@@ -71,6 +73,7 @@ namespace PackageLogistic
             enableMod = Config.Bind<Boolean>("配置", "EnableMod", true, "启用MOD");
             autoReplenishPackage = Config.Bind<Boolean>("配置", "autoReplenishPackage", true, "自动补充背包中开启过滤的物品（鼠标中键点击格子即可开启过滤）");
             useDeliveryForCraftAndBuild = Config.Bind<Boolean>("配置", "UseDeliveryForCraftAndBuild", true, "制作和建筑时可直接使用物流背包内的物品");
+            starRingMode = Config.Bind<Boolean>("配置", "StarRingMode", false, "星环限制模式（默认关闭）：仅赤道10格高及以上传送带覆盖经度范围启用远程物流(1级)、无线输电(2级)、自动采矿(3级)");
             autoSpray = Config.Bind<Boolean>("配置", "AutoSpray", true, "自动喷涂。自动对物流背包和星际运输站内的其它物品进行喷涂");
             costProliferator = Config.Bind<Boolean>("配置", "CostProliferator", true, "消耗增产剂。自动喷涂时消耗背包或星际物流站里的增产剂");
             infItems = Config.Bind<Boolean>("配置", "InfItems", false, "无限物品。物流背包和星际运输站内所有物品无限数量（无法获取成就）");
@@ -119,6 +122,8 @@ namespace PackageLogistic
 
             harmony = new Harmony(GUID);
             harmony.PatchAll(typeof(DeliveryCraftBuildPatches));
+            harmony.PatchAll(typeof(StarRingPowerPatches));
+            harmony.PatchAll(typeof(StarRingTechTreeUI));
 
             new Thread(() =>
             {
@@ -144,6 +149,7 @@ namespace PackageLogistic
                             deliveryPackage = GameMain.mainPlayer.deliveryPackage;
                             CreateDeliveryPackageItemIndex();
                             CheckTech();
+                            StarRingManager.RefreshAllPlanetsIfNeeded();
 
                             FindbattleBaseStorges();
                             taskState["ProcessBattleBase"] = false;
@@ -237,6 +243,24 @@ namespace PackageLogistic
             }
         }
 
+        void FixedUpdate()
+        {
+            if (StarRingManager.IsStarRingModeActive())
+            {
+                starRingMineTimer += Time.fixedDeltaTime;
+                if (starRingMineTimer >= 0.25)
+                {
+                    double dt = starRingMineTimer;
+                    starRingMineTimer = 0.0;
+                    StarRingManager.TickAutoMiningOnMainThread(dt);
+                }
+            }
+            else
+            {
+                starRingMineTimer = 0.0;
+            }
+        }
+
         void OnGUI()
         {
             if (showGUI)
@@ -278,7 +302,34 @@ namespace PackageLogistic
             GUILayout.Space(10);
             useDeliveryForCraftAndBuild.Value = GUILayout.Toggle(useDeliveryForCraftAndBuild.Value, "制作和建筑时直接使用物流背包物品");
 
-            GUILayout.Space(15);
+            GUILayout.Space(10);
+            bool newStarRing = GUILayout.Toggle(starRingMode.Value, "星环限制模式（赤道≥10格高传送带覆盖经度生效）");
+            if (newStarRing != starRingMode.Value)
+            {
+                starRingMode.Value = newStarRing;
+                StarRingManager.RefreshAllPlanetsIfNeeded(true);
+            }
+            if (GameMain.localPlanet != null)
+            {
+                PlanetStarRingData sr = StarRingManager.GetSnapshot(GameMain.localPlanet.id);
+                if (sr != null && !sr.isGasGiant)
+                {
+                    string statusTag = sr.IsConstructed ? "★星环构筑完成" : "未满圈";
+                    GUILayout.Label(string.Format("当前星球星环[{0}]：Lv.{1} ({2}) | 1级:{3:F0}% 2级:{4:F0}% 3级:{5:F0}%（按T→星环查看详情）",
+                        sr.planetName,
+                        sr.CompletedLevel > 0 ? sr.CompletedLevel : sr.ActiveMaxTier,
+                        statusTag,
+                        sr.Lv1Progress * 100f,
+                        sr.Lv2Progress * 100f,
+                        sr.Lv3Progress * 100f));
+                }
+                else
+                {
+                    GUILayout.Label("星环科技树：按 T 打开科技树顶部「星环」标签页查看覆盖进度");
+                }
+            }
+
+            GUILayout.Space(12);
             GUILayout.Label("自动对物流背包内的物品进行喷涂");
             GUILayout.BeginHorizontal();
             autoSpray.Value = GUILayout.Toggle(autoSpray.Value, "自动喷涂");
@@ -432,27 +483,30 @@ namespace PackageLogistic
         void CreateDeliveryPackageItemIndex()
         {
             // Logger.LogDebug("CreateDeliveryPackageItemIndex");
-            deliveryPackageItems = new Dictionary<int, int>();
             lock (deliveryLock)
             {
+                Dictionary<int, int> newIndex = new Dictionary<int, int>();
+                for (int index = 0; index < deliveryPackage.gridLength; index++)
+                {
+                    int gid = deliveryPackage.grids[index].itemId;
+                    if (gid > 0)
+                    {
+                        newIndex[gid] = index;
+                    }
+                }
+                deliveryPackageItems = newIndex;
+
                 for (int index = 0; index < deliveryPackage.gridLength; index++)
                 {
                     DeliveryPackage.GRID grid = deliveryPackage.grids[index];
                     int max_count = Math.Min(grid.recycleCount, grid.stackSizeModified);
                     if (grid.itemId > 0)
                     {
-                        if (!deliveryPackageItems.ContainsKey(grid.itemId))
-                            deliveryPackageItems.Add(grid.itemId, index);
-                        else
-                            deliveryPackageItems[grid.itemId] = index;
-
-
                         ItemProto item = LDB.items.Select(grid.itemId);
                         if (!item.CanBuild && stackSize > item.StackSize)
                         {
                             deliveryPackage.grids[index].stackSize = stackSize;
                         }
-
 
                         if (infItems.Value)  // 无限物品模式
                         {
@@ -584,6 +638,7 @@ namespace PackageLogistic
                         foreach (StationComponent stationComponent in factory.transport.stationPool)
                         {
                             if(stationComponent == null || stationComponent.id <= 0 || stationComponent.isCollector || stationComponent.isVeinCollector) { continue; }
+                            if (!StarRingManager.IsEntityCovered(factory, stationComponent.entityId, 1)) { continue; }
                             for (int j = stationComponent.storage.Length - 1; j >= 0; --j)
                             {
                                 StationStore stationStore = stationComponent.storage[j];
@@ -648,6 +703,7 @@ namespace PackageLogistic
                     foreach (StorageComponent sc in pf.factoryStorage.storagePool)
                     {
                         if (sc == null || sc.isEmpty || battleBaseStorgeIDs.Contains(sc.id)) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, sc.entityId, 1)) continue;
                         for (int i = sc.grids.Length - 1; i >= 0; i--)
                         {
                             StorageComponent.GRID grid = sc.grids[i];
@@ -671,6 +727,7 @@ namespace PackageLogistic
                     {
                         TankComponent tc = pf.factoryStorage.tankPool[i];
                         if (tc.id == 0 || tc.fluidId == 0 || tc.fluidCount == 0) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, tc.entityId, 1)) continue;
                         int[] result = AddItem(tc.fluidId, tc.fluidCount, tc.fluidInc, false);
                         pf.factoryStorage.tankPool[i].fluidCount -= result[0];
                         pf.factoryStorage.tankPool[i].fluidInc -= result[1];
@@ -708,6 +765,7 @@ namespace PackageLogistic
                     foreach (AssemblerComponent ac in pf.factorySystem.assemblerPool)
                     {
                         if (ac.id <= 0 || ac.recipeId <= 0) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, ac.entityId, 1)) continue;
                         int[] products = ac.recipeExecuteData.products;
                         for (int i = products.Length - 1; i >= 0; i--)
                         {
@@ -756,6 +814,7 @@ namespace PackageLogistic
                     {
                         MinerComponent mc = pf.factorySystem.minerPool[i];
                         if (mc.id <= 0 || mc.productId <= 0 || mc.productCount <= 0) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, mc.entityId, 1)) continue;
                         int[] result = AddItem(mc.productId, mc.productCount, 0, false);
                         pf.factorySystem.minerPool[i].productCount -= result[0];
                     }
@@ -779,6 +838,8 @@ namespace PackageLogistic
                         }
                         else if (sc.isVeinCollector)  // 大型采矿机
                         {
+                            if (!StarRingManager.IsEntityCovered(pf, sc.entityId, 1))
+                                continue;
                             StationStore ss = sc.storage[0];
                             if (ss.itemId <= 0 || ss.count <= 0 || ss.localLogic != ELogisticStorage.Supply)
                                 continue;
@@ -854,6 +915,7 @@ namespace PackageLogistic
                     {
                         PowerGeneratorComponent pgc = pf.powerSystem.genPool[i];
                         if (pgc.id <= 0) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, pgc.entityId, 1)) continue;
                         if (pgc.gamma == true) // 射线接受器
                         {
                             int catalystId = 1209;
@@ -957,6 +1019,8 @@ namespace PackageLogistic
                     for (int i = pf.powerSystem.excPool.Length - 1; i >= 0; i--)
                     {
                         PowerExchangerComponent pec = pf.powerSystem.excPool[i];
+                        if (pec.id <= 0) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, pec.entityId, 1)) continue;
                         if (pec.targetState == -1) //放电
                         {
                             if (pec.fullCount < 3)
@@ -1009,7 +1073,7 @@ namespace PackageLogistic
                     for (int i = pf.factorySystem.siloPool.Length - 1; i >= 0; i--)
                     {
                         SiloComponent sc = pf.factorySystem.siloPool[i];
-                        if (sc.id > 0 && sc.bulletCount <= 3)
+                        if (sc.id > 0 && sc.bulletCount <= 3 && StarRingManager.IsEntityCovered(pf, sc.entityId, 1))
                         {
                             int[] result = TakeItem(sc.bulletId, 10);
                             pf.factorySystem.siloPool[i].bulletCount += result[0];
@@ -1043,7 +1107,7 @@ namespace PackageLogistic
                     for (int i = pf.factorySystem.ejectorPool.Length - 1; i >= 0; i--)
                     {
                         EjectorComponent ec = pf.factorySystem.ejectorPool[i];
-                        if (ec.id > 0 && ec.bulletCount <= 5)
+                        if (ec.id > 0 && ec.bulletCount <= 5 && StarRingManager.IsEntityCovered(pf, ec.entityId, 1))
                         {
                             int[] result = TakeItem(ec.bulletId, 15);
                             pf.factorySystem.ejectorPool[i].bulletCount += result[0];
@@ -1077,6 +1141,7 @@ namespace PackageLogistic
                     foreach (LabComponent lc in pf.factorySystem.labPool)
                     {
                         if (lc.id <= 0) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, lc.entityId, 1)) continue;
                         if (lc.recipeId > 0)
                         {
                             int[] products = lc.recipeExecuteData.products;
@@ -1136,6 +1201,7 @@ namespace PackageLogistic
                     {
                         TurretComponent tc = pf.defenseSystem.turrets.buffer[index];
                         if (tc.id == 0 || tc.type == ETurretType.Laser || tc.ammoType == EAmmoType.None || tc.itemCount > 0 || tc.bulletCount > 0) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, tc.entityId, 1)) continue;
                         foreach (int itemId in ammos[tc.ammoType])
                         {
                             int[] result = TakeItem(itemId, 50 - tc.itemCount);
@@ -1177,6 +1243,7 @@ namespace PackageLogistic
                     {
                         BattleBaseComponent bbc = pf.defenseSystem.battleBases.buffer[bIndex];
                         if (bbc == null || bbc.combatModule == null) continue;
+                        if (!StarRingManager.IsEntityCovered(pf, bbc.entityId, 1)) continue;
                         //添加战斗无人机，优先添加高级别无人机
                         ModuleFleet fleet = bbc.combatModule.moduleFleets[0];
                         for (int index = fleet.fighters.Length - 1; index >= 0; index--)
@@ -1317,6 +1384,29 @@ namespace PackageLogistic
             }
         }
 
+
+        internal bool HasDeliverySpace(int itemId, bool assembler)
+        {
+            if (itemId <= 0 || deliveryPackage == null)
+                return false;
+            lock (deliveryLock)
+            {
+                int index;
+                if (!deliveryPackageItems.TryGetValue(itemId, out index))
+                    return false;
+                if (index < 0 || index >= deliveryPackage.grids.Length || deliveryPackage.grids[index].itemId != itemId)
+                    return false;
+                int max_count = Math.Min(deliveryPackage.grids[index].recycleCount, deliveryPackage.grids[index].stackSizeModified);
+                if (assembler == false && itemId == 1120)
+                    max_count = (int)(max_count * hydrogenThreshold);
+                return deliveryPackage.grids[index].count < max_count;
+            }
+        }
+
+        internal int[] AddItemFromMainThread(int itemId, int count, int inc, bool assembler)
+        {
+            return AddItem(itemId, count, inc, assembler);
+        }
 
         /// <summary>
         /// 向物流背包中放入物品

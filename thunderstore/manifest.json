@@ -1,6 +1,6 @@
 {
   "name": "PackageLogistic",
-  "version_number": "1.1.9",
+  "version_number": "1.2.0",
   "website_url": "https://github.com/Relief156/PackageLogistic-RE",
   "description": "通过物流背包提供物品收发能力。Provides the ability to send and receive items through deliveryPackage",
   "dependencies": []
