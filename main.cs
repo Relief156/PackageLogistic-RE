@@ -15,7 +15,7 @@ namespace PackageLogistic
     {
         public const string GUID = "com.qlvlp.dsp.PackageLogistic";
         public const string NAME = "PackageLogistic";
-        public const string VERSION = "1.2.0";
+        public const string VERSION = "1.2.1";
 
         internal static PackageLogistic Instance;
         internal static readonly object deliveryLock = new object();
@@ -34,6 +34,7 @@ namespace PackageLogistic
         private ConfigEntry<bool> autoReplenishPackage;
         private ConfigEntry<bool> autoReplenishTPPFuel;
         internal ConfigEntry<bool> useDeliveryForCraftAndBuild;
+        internal ConfigEntry<bool> enableStackMultiplier;
         internal ConfigEntry<bool> starRingMode;
 
         private HashSet<int> battleBaseStorgeIDs;
@@ -54,7 +55,7 @@ namespace PackageLogistic
         private const float hydrogenThreshold = 0.6f;
 
         private bool showGUI = false;
-        private Rect windowRect = new Rect(700, 220, 520, 520);
+        private Rect windowRect = new Rect(700, 180, 520, 590);
         private readonly Texture2D windowTexture = new Texture2D(10, 10);
         private int selectedPanel = 0;
 
@@ -73,6 +74,7 @@ namespace PackageLogistic
             enableMod = Config.Bind<Boolean>("配置", "EnableMod", true, "启用MOD");
             autoReplenishPackage = Config.Bind<Boolean>("配置", "autoReplenishPackage", true, "自动补充背包中开启过滤的物品（鼠标中键点击格子即可开启过滤）");
             useDeliveryForCraftAndBuild = Config.Bind<Boolean>("配置", "UseDeliveryForCraftAndBuild", true, "制作和建筑时可直接使用物流背包内的物品");
+            enableStackMultiplier = Config.Bind<Boolean>("配置", "EnableStackMultiplier", true, "物品堆叠倍率（默认开启）：默认1倍，随机舱扩容等级(0~7级)每级+5倍（最高35倍），全容器生效且不影响成就");
             starRingMode = Config.Bind<Boolean>("配置", "StarRingMode", false, "星环限制模式（默认关闭）：仅赤道10格高及以上传送带覆盖经度范围启用远程物流(1级)、无线输电(2级)、自动采矿(3级)");
             autoSpray = Config.Bind<Boolean>("配置", "AutoSpray", true, "自动喷涂。自动对物流背包和星际运输站内的其它物品进行喷涂");
             costProliferator = Config.Bind<Boolean>("配置", "CostProliferator", true, "消耗增产剂。自动喷涂时消耗背包或星际物流站里的增产剂");
@@ -122,6 +124,7 @@ namespace PackageLogistic
 
             harmony = new Harmony(GUID);
             harmony.PatchAll(typeof(DeliveryCraftBuildPatches));
+            harmony.PatchAll(typeof(StackMultiplierPatches));
             harmony.PatchAll(typeof(StarRingPowerPatches));
             harmony.PatchAll(typeof(StarRingTechTreeUI));
 
@@ -229,6 +232,7 @@ namespace PackageLogistic
 
         void OnDestroy()
         {
+            StackMultiplierSystem.ResetToVanilla();
             if (harmony != null)
             {
                 harmony.UnpatchSelf();
@@ -245,6 +249,7 @@ namespace PackageLogistic
 
         void FixedUpdate()
         {
+            StackMultiplierSystem.TickOnMainThread();
             if (StarRingManager.IsStarRingModeActive())
             {
                 starRingMineTimer += Time.fixedDeltaTime;
@@ -293,14 +298,30 @@ namespace PackageLogistic
 
             GUILayout.Space(10);
             GUILayout.Label("启用或停止MOD运行");
-            enableMod.Value = GUILayout.Toggle(enableMod.Value, "启用MOD");
+            bool newEnableMod = GUILayout.Toggle(enableMod.Value, "启用MOD");
+            if (newEnableMod != enableMod.Value)
+            {
+                enableMod.Value = newEnableMod;
+                StackMultiplierSystem.MarkDirty();
+            }
 
             GUILayout.Space(10);
             GUILayout.Label("自动补充背包中开启过滤的物品");
             autoReplenishPackage.Value = GUILayout.Toggle(autoReplenishPackage.Value, "自动补充");
 
             GUILayout.Space(10);
-            useDeliveryForCraftAndBuild.Value = GUILayout.Toggle(useDeliveryForCraftAndBuild.Value, "制作和建筑时直接使用物流背包物品");
+            useDeliveryForCraftAndBuild.Value = GUILayout.Toggle(useDeliveryForCraftAndBuild.Value, "制作、建筑与快速升级时直接使用物流背包物品");
+
+            GUILayout.Space(10);
+            bool newStackMult = GUILayout.Toggle(enableStackMultiplier.Value, "物品堆叠倍率（默认1倍，随机舱扩容每级+5倍，最高35倍）");
+            if (newStackMult != enableStackMultiplier.Value)
+            {
+                enableStackMultiplier.Value = newStackMult;
+                StackMultiplierSystem.MarkDirty();
+            }
+            int capLv = StackMultiplierSystem.GetInventoryCapacityLevel();
+            int curMult = StackMultiplierSystem.GetTargetMultiplier();
+            GUILayout.Label(string.Format("当前机舱扩容：Lv.{0} / 7  |  生效堆叠倍率：{1}×（全容器生效，不影响成就）", capLv, curMult));
 
             GUILayout.Space(10);
             bool newStarRing = GUILayout.Toggle(starRingMode.Value, "星环限制模式（赤道≥10格高传送带覆盖经度生效）");
@@ -503,10 +524,12 @@ namespace PackageLogistic
                     if (grid.itemId > 0)
                     {
                         ItemProto item = LDB.items.Select(grid.itemId);
-                        if (!item.CanBuild && stackSize > item.StackSize)
+                        int targetStack = StackMultiplierSystem.GetScaledStackSize(item, StackMultiplierSystem.GetTargetMultiplier());
+                        if (deliveryPackage.grids[index].stackSize != targetStack)
                         {
-                            deliveryPackage.grids[index].stackSize = stackSize;
+                            deliveryPackage.grids[index].stackSize = targetStack;
                         }
+                        max_count = Math.Min(deliveryPackage.grids[index].recycleCount, deliveryPackage.grids[index].stackSizeModified);
 
                         if (infItems.Value)  // 无限物品模式
                         {
@@ -1408,6 +1431,34 @@ namespace PackageLogistic
             return AddItem(itemId, count, inc, assembler);
         }
 
+        // 无限海洋资源（水/硫酸等）满速采集：直接将物流背包对应格子补满至当前堆叠上限
+        internal int FillDeliveryItemToMaxFromMainThread(int itemId)
+        {
+            if (itemId <= 0 || deliveryPackage == null || deliveryPackage.grids == null)
+                return 0;
+
+            int totalAdded = 0;
+            lock (deliveryLock)
+            {
+                int limit = Math.Min(deliveryPackage.gridLength, deliveryPackage.grids.Length);
+                for (int index = 0; index < limit; index++)
+                {
+                    if (deliveryPackage.grids[index].itemId != itemId)
+                        continue;
+
+                    int maxCount = Math.Min(deliveryPackage.grids[index].recycleCount, deliveryPackage.grids[index].stackSizeModified);
+                    int quota = maxCount - deliveryPackage.grids[index].count;
+                    if (quota <= 0)
+                        continue;
+
+                    deliveryPackage.grids[index].count = maxCount;
+                    SprayDeliveryPackageItem(index);
+                    totalAdded += quota;
+                }
+            }
+            return totalAdded;
+        }
+
         /// <summary>
         /// 向物流背包中放入物品
         /// </summary>
@@ -2017,6 +2068,149 @@ namespace PackageLogistic
                 }
             }
             __result = allSatisfied;
+        }
+
+        // --- 快速升级（U键升级 / 覆盖升级 / 蓝图升级）：确保背包与物流背包有对应建筑时不报物品不足 ---
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(PlayerAction_Build), "DoUpgradeObject",
+            new Type[] { typeof(int), typeof(int), typeof(int), typeof(int) },
+            new ArgumentType[] { ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Out })]
+        private static void PlayerAction_Build_DoUpgradeObject_Postfix(
+            PlayerAction_Build __instance, int objId, int grade, int upgrade, ref int error, ref bool __result)
+        {
+            if (__result || error != 1 || !IsCraftBuildEnabled())
+                return;
+            if (__instance == null || __instance.factory == null || __instance.noneTool == null || __instance.player == null)
+                return;
+            if (!ReferenceEquals(__instance.player, GameMain.mainPlayer))
+                return;
+
+            ItemProto oriItem = __instance.noneTool.GetItemProto(objId);
+            if (oriItem == null || !oriItem.canUpgrade)
+                return;
+
+            ItemProto upgradeItem = oriItem;
+            if (grade > 0)
+            {
+                upgradeItem = oriItem.GetGradeItem(grade);
+            }
+            else if (upgrade != 0)
+            {
+                upgradeItem = oriItem.GetUpgradeItem(__instance.history, upgrade);
+            }
+            if (upgradeItem == null || upgradeItem.ID == oriItem.ID)
+                return;
+
+            int need = __instance.ObjectAssetValue(objId);
+            if (need <= 0)
+                return;
+
+            Player player = __instance.player;
+            int targetId = upgradeItem.ID;
+            int handAvail = (player.inhandItemId == targetId && player.inhandItemCount > 0) ? player.inhandItemCount : 0;
+            int pkgAvail = CountRawStorageItems(player.package, targetId);
+            int unusedInc;
+            int dpAvail = GetDeliveryItemCount(player.deliveryPackage, targetId, out unusedInc);
+            if (handAvail + pkgAvail + dpAvail < need)
+                return;
+
+            int remain = need;
+            int consumedInc = 0;
+
+            if (remain > 0 && handAvail > 0)
+            {
+                int take = Math.Min(remain, handAvail);
+                int handInc;
+                int actual = player.UseHandItems(take, out handInc);
+                remain -= actual;
+                consumedInc += handInc;
+            }
+
+            if (remain > 0 && pkgAvail > 0 && player.package != null)
+            {
+                int pkgInc;
+                int actual = TakeRawStorageItems(player.package, targetId, remain, out pkgInc);
+                remain -= actual;
+                consumedInc += pkgInc;
+            }
+
+            if (remain > 0 && player.deliveryPackage != null)
+            {
+                int dpInc;
+                int actual = TakeFromDeliveryPackage(player.deliveryPackage, targetId, remain, out dpInc);
+                remain -= actual;
+                consumedInc += dpInc;
+            }
+
+            if (remain > 0)
+                return;
+
+            __instance.factory.UpgradeFinally(player, objId, upgradeItem);
+            int added = player.TryAddItemToPackage(oriItem.ID, need, consumedInc, true, objId, false);
+            UIItemup.Up(oriItem.ID, added);
+            error = 0;
+            __result = true;
+        }
+
+        private static int CountRawStorageItems(StorageComponent storage, int itemId)
+        {
+            if (storage == null || storage.grids == null || itemId <= 0)
+                return 0;
+            int total = 0;
+            int len = Math.Min(storage.size, storage.grids.Length);
+            for (int i = 0; i < len; i++)
+            {
+                if (storage.grids[i].itemId == itemId && storage.grids[i].count > 0)
+                {
+                    total += storage.grids[i].count;
+                }
+            }
+            return total;
+        }
+
+        private static int TakeRawStorageItems(StorageComponent storage, int itemId, int needCount, out int takenInc)
+        {
+            takenInc = 0;
+            if (storage == null || storage.grids == null || itemId <= 0 || needCount <= 0)
+                return 0;
+            int taken = 0;
+            int len = Math.Min(storage.size, storage.grids.Length);
+            for (int i = len - 1; i >= 0 && needCount > 0; i--)
+            {
+                if (storage.grids[i].itemId == itemId && storage.grids[i].count > 0)
+                {
+                    int curCount = storage.grids[i].count;
+                    int curInc = storage.grids[i].inc;
+                    if (curCount > needCount)
+                    {
+                        int split = PackageLogistic.SplitInc(curCount, curInc, needCount);
+                        storage.grids[i].count = curCount - needCount;
+                        storage.grids[i].inc = curInc - split;
+                        taken += needCount;
+                        takenInc += split;
+                        needCount = 0;
+                    }
+                    else
+                    {
+                        storage.grids[i].count = 0;
+                        storage.grids[i].inc = 0;
+                        storage.grids[i].itemId = storage.grids[i].filter;
+                        if (storage.grids[i].filter == 0)
+                        {
+                            storage.grids[i].stackSize = 0;
+                        }
+                        taken += curCount;
+                        takenInc += curInc;
+                        needCount -= curCount;
+                    }
+                }
+            }
+            if (taken > 0)
+            {
+                storage.lastFullItem = -1;
+                storage.NotifyStorageChange();
+            }
+            return taken;
         }
 
         // --- 机甲建筑无人机：统计可建造物品时包含物流背包 ---

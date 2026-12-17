@@ -79,6 +79,8 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="main.cs" />
+    <Compile Include="StackMultiplierSystem.cs" />
+    <Compile Include="StarRingAutoPaver.cs" />
     <Compile Include="StarRingSystem.cs" />
     <Compile Include="StarRingTechTreeUI.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

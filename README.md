@@ -10,8 +10,14 @@
   - 在行星赤道（纬度 `±5°` 内）架设高度 `≥ 10` 格的传送带即可构筑星环，按传送带等级逐级解锁覆盖经度范围内（全纬度）的能力，拉满 360° 一圈即算星环构筑完成：
     - **星环 I（1级传送带）**：覆盖经度范围内解锁远程收发物品能力。
     - **星环 II（2级传送带）**：覆盖经度范围内解锁无线输电功能（免去电线杆，电量仍由当前星球发电设施承担）。
-    - **星环 III（3级传送带）**：覆盖经度范围内自动开采全部矿脉（遵循采矿科技速度与消耗倍率，矿物直接收入物流背包）。
-  - 在游戏原版科技树（按 `T` 打开）顶部新增**「星环」**标签页，实时显示当前星球与全星系的星环等级、三级覆盖进度、360° 经度覆盖雷达图与构筑完成状态。
+    - **星环 III（3级传送带）**：覆盖经度范围内自动开采全部矿脉（遵循采矿科技速度与消耗倍率，矿物直接收入物流背包）；若星球拥有水/硫酸海洋，则以满速采集并直接补满物流背包对应格子的当前堆叠上限。
+  - 在游戏原版科技树（按 `T` 打开）顶部新增全屏自适应**「星环」全息总控台**标签页：
+    - 实时显示当前星球与全星系的星环等级、三级覆盖进度、360° 赤道全息星图与构筑完成状态。
+    - 支持**一键自动铺设星环虚影（无人机填充模式）**：按行星原生赤道网格在 10 格高处放置完整闭环传送带预建造虚影，由建造无人机自动取物施工，并支持一键清除未建虚影。
+    - 内置**实时电网与无线输电监控**（星球总发电/耗电与余量、主电网供电率、星环无线接管设施数与无线负荷）及**分矿种覆盖与采矿速率清单**（已覆盖矿脉/总矿脉、储量与预计采矿速率）。
+- **物品堆叠倍率（可设置，默认开启）**：
+  - 默认 `1×`，随玩家**「机舱扩容」**科技等级（0~7 级）线性升级，每级 `+5×`（`1× → 5× → 10× → 15× → 20× → 25× → 30× → 35×`）。
+  - 对玩家背包、物流背包、储物箱、战场分析基站等全部容器同步生效（不修改 `ItemProto` 原型，保持成就兼容）。
 - **制作和建筑时直接使用物流背包物品（可设置，默认开启）**：
   - 手动制作（`F` 合成器）：自动将物流背包材料纳入可合成数量预测、递归合成判定与实际消耗。
   - 普通建造 / 拖拽建造 / 升级 / 铺设地基：建造栏合并显示普通背包与物流背包数量，普通背包为 0 时也可直接从物流背包建造。
@@ -66,8 +72,8 @@ Completely eliminates the need for conveyors and sorters, improving game perform
   - Build belts along a planet's equator (within `±5°` latitude) at height `≥ 10` to construct a Star Ring; completing a full `360°` loop marks the Star Ring constructed:
     - **Star Ring I (Mk.I Belt)**: enables remote item logistics across covered longitudes (all latitudes).
     - **Star Ring II (Mk.II Belt)**: adds wireless power distribution across covered longitudes (no power poles needed; power is still supplied by the planet's generators).
-    - **Star Ring III (Mk.III Belt)**: adds automatic mining of all veins within covered longitudes (respects mining speed & consumption tech; ores go directly into the delivery package).
-  - Adds a dedicated **星环 (Star Ring)** tab directly inside the in-game Tech Tree (`T`), displaying current level, tier coverage progress bars, a live `360°` equatorial coverage radar, and completion status.
+    - **Star Ring III (Mk.III Belt)**: adds automatic mining of all veins within covered longitudes (respects mining speed & consumption tech; ores go directly into the delivery package), plus max-speed ocean extraction (Water / Sulfuric Acid) that instantly tops up the corresponding delivery package stack to its current cap.
+  - Adds a full-screen **星环 (Star Ring) Console** tab directly inside the in-game Tech Tree (`T`), displaying current level, tier coverage progress bars, a live `360°` equatorial holographic radar, **one-click drone-filled equatorial prebuild auto-paving**, live **planet power / wireless load telemetry**, and a per-mineral **vein coverage & auto-mining rate manifest**.
 - **Direct Crafting & Building from Delivery Package (configurable, enabled by default)**:
   - Hand-crafting (`F` Replicator): includes delivery package items in craftable count prediction, recursive sub-recipe checks, and material consumption.
   - Building / Drag-building / Upgrading / Terraforming (Foundations): build bar displays combined inventory + delivery package counts and allows building directly even when the main inventory has 0.
